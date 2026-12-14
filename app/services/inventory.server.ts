@@ -39,6 +39,8 @@ type OrdersQueryResponse = {
       lineItems: {
         nodes: Array<{
           currentQuantity: number;
+          title: string;
+          variantTitle: string | null;
           variant: {
             id: string;
           } | null;
@@ -80,6 +82,19 @@ const SOLD_COUNT_CACHE_TTL_MS = 120_000;
 const SOLD_COUNT_CACHE_STALE_TTL_MS = 20_000;
 const VARIANT_CHUNK_SIZE = 100;
 const soldCountCache = new Map<string, SoldCountCacheEntry>();
+
+// Explicitly verified historical line-item identity. Never fuzzy-match orphaned
+// orders to the catalogue: similarly named products can belong to other campaigns.
+const LEGACY_LINE_ITEM_LINKS = [{
+  productId: "gid://shopify/Product/15500493521186",
+  variantId: "gid://shopify/ProductVariant/68214756409634",
+  productHandle: "2026-12-11-imfreezing-2",
+  title: "2026.12.11 EUROLIFE24(아이추워님 pick) - Domaine de la Pierre Gravee Vouvray 'Inspirations' 2023",
+}];
+
+function orphanedLineItemKey(title: string, variantTitle: string | null) {
+  return `orphan:${JSON.stringify([title, variantTitle || "Default Title"])}`;
+}
 
 function clampQuantity(value: number | null | undefined) {
   if (typeof value !== "number" || Number.isNaN(value)) {
@@ -260,6 +275,8 @@ async function fetchSoldCounts(
               lineItems(first: ${ORDER_LINE_ITEMS_PAGE_SIZE}) {
                 nodes {
                   currentQuantity
+                  title
+                  variantTitle
                   variant {
                     ... on ProductVariant {
                       id
@@ -280,11 +297,10 @@ async function fetchSoldCounts(
 
     for (const order of data.orders.nodes) {
       for (const lineItem of order.lineItems.nodes) {
-        const variantId = lineItem.variant?.id;
-
-        if (!variantId) {
-          continue;
-        }
+        // Preserve disconnected historical lines in the cache as well. Recovery
+        // is applied only to explicitly verified product/variant identities below.
+        const variantId = lineItem.variant?.id ||
+          orphanedLineItemKey(lineItem.title, lineItem.variantTitle);
 
         const currentSoldCount = soldCounts.get(variantId) || 0;
         soldCounts.set(
@@ -448,7 +464,16 @@ export async function getInventorySnapshots(params: {
 
   return variants.map<InventorySnapshot>((variant) => {
     const remainingInventory = clampQuantity(variant.inventoryQuantity);
-    const soldCount = clampQuantity(soldCounts.get(variant.id));
+    const legacyLink = LEGACY_LINE_ITEM_LINKS.find((link) =>
+      link.variantId === variant.id &&
+      link.productId === variant.product?.id &&
+      link.productHandle === variant.product?.handle &&
+      link.title === variant.product?.title,
+    );
+    const recoveredSoldCount = legacyLink
+      ? clampQuantity(soldCounts.get(orphanedLineItemKey(legacyLink.title, null)))
+      : 0;
+    const soldCount = clampQuantity(soldCounts.get(variant.id)) + recoveredSoldCount;
     const totalInventory = soldCountPending
       ? remainingInventory
       : remainingInventory + soldCount;
