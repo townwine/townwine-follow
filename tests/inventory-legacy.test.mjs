@@ -33,10 +33,14 @@ test('does not double count linked lines, refunded quantities, or other variants
 test('default variant title is equivalent to absent title for verified single variant',async()=>{
  assert.equal((await snapshot([line(2,{variant:{id}}),line(343,{variantTitle:'Default Title'})])).soldCount,345);
 });
-test('does not assign legacy sales to renamed or different product identity',async()=>{
- for (const changes of [{id:'gid://shopify/Product/999'},{handle:'other'},{title:'another campaign'}]) {
-  assert.equal((await snapshot([line(2,{variant:{id}}),line(343)],{...variant,product:{...product,...changes}})).soldCount,2);
- }
+test('renaming a product or handle preserves sales only for the original IDs', async () => {
+  const lines = [line(35,{variant:{id},title:'new name'}),line(336)];
+  for (const change of [{title:'new name'},{title:'새 상품명',handle:'new-url'}]) {
+    assert.equal((await snapshot(lines,{...variant,product:{...product,...change}})).soldCount,371);
+  }
+  const other = 'gid://shopify/ProductVariant/999';
+  assert.equal((await snapshot(lines,{...variant,product:{...product,id:'gid://shopify/Product/999'}})).soldCount,35);
+  assert.equal((await snapshot(lines,{...variant,id:other})).soldCount,0);
 });
 test('shipping month label preserves historical sales and available stock', async () => {
   const target = {...variant, inventoryQuantity:229, product:{...product,title:title+' [1월 발송]'}};
