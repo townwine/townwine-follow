@@ -277,7 +277,7 @@ async function fetchVariants(
                 tracked
               }
               product {
-                hideCounts: metafield(namespace: "custom", key: "hide_inventory_counts") { value }
+                hideCounts: metafield(namespace: "custom", key: "inventory_visibility") { value }
                 id
                 handle
                 title
@@ -530,7 +530,7 @@ export async function getInventorySnapshots(params: {
           )
         : 0;
 
-    const hideCounts = variant.product?.hideCounts?.value === 'true';
+    const hideCounts = variant.product?.hideCounts?.value === '비공개';
     return {
       hideCounts,
       variantId: variant.id,
