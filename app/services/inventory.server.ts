@@ -1,3 +1,46 @@
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+
+// Store only completed aggregate counts alongside the persistent SQLite file.
+function snapshotPath(shop: string) {
+  const db = process.env.DATABASE_URL;
+  if (!db?.startsWith('file:/')) return null;
+  const key = createHash('sha256').update(shop).digest('hex');
+  return join(dirname(db.slice(5).split('?')[0]), 'inventory-v1-' + key + '.json');
+}
+
+function restoreCounts(shop: string): SoldCountCacheEntry | undefined {
+  const path = snapshotPath(shop);
+  if (!path) return;
+  try {
+    const { savedAt, entries } = JSON.parse(readFileSync(path, 'utf8'));
+    const age = Date.now() - savedAt;
+    if (!Number.isSafeInteger(savedAt) || age < 0 || age > 15 * 60_000) return;
+    const value = new Map<string, number>(entries);
+    if (!value.size) return;
+    for (const [key, qty] of value) {
+      if (typeof key !== 'string' || !Number.isSafeInteger(qty) || qty < 0) return;
+    }
+    // Return immediately and use the existing single-flight background refresh.
+    return { value, expiresAt: 0, promise: null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[inventory] cache read failed');
+  }
+}
+
+function persistCounts(shop: string, counts: Map<string, number>) {
+  const path = snapshotPath(shop);
+  if (!path) return;
+  try {
+    const tmp = path + '.' + process.pid + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), entries: [...counts] }), { mode: 0o600 });
+    renameSync(tmp, path);
+  } catch {
+    console.warn('[inventory] cache write failed');
+  }
+}
+
 type AdminGraphqlClient = {
   graphql: (
     query: string,
@@ -343,6 +386,7 @@ async function scheduleSoldCountRefresh(params: {
 
   try {
     const soldCounts = await refreshPromise;
+    persistCounts(cacheKey, soldCounts);
 
     soldCountCache.set(cacheKey, {
       value: soldCounts,
@@ -382,7 +426,8 @@ async function getCachedSoldCounts(params: {
   }
 
   const now = Date.now();
-  const cachedEntry = soldCountCache.get(cacheKey);
+  const cachedEntry = soldCountCache.get(cacheKey) ?? restoreCounts(cacheKey);
+  if (cachedEntry && !soldCountCache.has(cacheKey)) soldCountCache.set(cacheKey, cachedEntry);
 
   if (cachedEntry?.value && cachedEntry.expiresAt > now) {
     return {
