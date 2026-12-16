@@ -131,8 +131,7 @@ const soldCountCache = new Map<string, SoldCountCacheEntry>();
 const LEGACY_LINE_ITEM_LINKS = [{
   productId: "gid://shopify/Product/15500493521186",
   variantId: "gid://shopify/ProductVariant/68214756409634",
-  productHandle: "2026-12-11-imfreezing-2",
-  title: "2026.12.11 EUROLIFE24(아이추워님 pick) - Domaine de la Pierre Gravee Vouvray 'Inspirations' 2023",
+  historicalTitle: "2026.12.11 EUROLIFE24(아이추워님 pick) - Domaine de la Pierre Gravee Vouvray 'Inspirations' 2023",
 }];
 
 function orphanedLineItemKey(title: string, variantTitle: string | null) {
@@ -511,12 +510,10 @@ export async function getInventorySnapshots(params: {
     const remainingInventory = clampQuantity(variant.inventoryQuantity);
     const legacyLink = LEGACY_LINE_ITEM_LINKS.find((link) =>
       link.variantId === variant.id &&
-      link.productId === variant.product?.id &&
-      link.productHandle === variant.product?.handle &&
-      link.title === variant.product?.title.replace(/ +\[([1-9]|1[0-2])월 발송\]$/, ""),
+      link.productId === variant.product?.id,
     );
     const recoveredSoldCount = legacyLink
-      ? clampQuantity(soldCounts.get(orphanedLineItemKey(legacyLink.title, null)))
+      ? clampQuantity(soldCounts.get(orphanedLineItemKey(legacyLink.historicalTitle, null)))
       : 0;
     const soldCount = clampQuantity(soldCounts.get(variant.id)) + recoveredSoldCount;
     const totalInventory = soldCountPending
