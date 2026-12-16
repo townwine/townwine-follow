@@ -38,3 +38,9 @@ test('does not assign legacy sales to renamed or different product identity',asy
   assert.equal((await snapshot([line(2,{variant:{id}}),line(343)],{...variant,product:{...product,...changes}})).soldCount,2);
  }
 });
+test('shipping month label preserves historical sales and available stock', async () => {
+  const target = {...variant, inventoryQuantity:229, product:{...product,title:title+' [1월 발송]'}};
+  const result = await snapshot([line(35,{variant:{id}}),line(336)], target);
+  assert.equal(result.soldCount,371);
+  assert.equal(result.totalInventory,600);
+});
