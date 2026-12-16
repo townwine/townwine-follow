@@ -70,6 +70,7 @@ type InventoryVariantNode = {
     tracked: boolean;
   } | null;
   product: {
+    hideCounts?: {value: string} | null;
     id: string;
     handle: string;
     title: string;
@@ -107,6 +108,7 @@ export type InventorySnapshot = {
   productId: string;
   productHandle: string;
   productTitle: string;
+  hideCounts: boolean;
   inventoryTracked: boolean;
   inventoryPolicy: string;
   availableForSale: boolean;
@@ -275,6 +277,7 @@ async function fetchVariants(
                 tracked
               }
               product {
+                hideCounts: metafield(namespace: "custom", key: "hide_inventory_counts") { value }
                 id
                 handle
                 title
@@ -527,7 +530,9 @@ export async function getInventorySnapshots(params: {
           )
         : 0;
 
+    const hideCounts = variant.product?.hideCounts?.value === 'true';
     return {
+      hideCounts,
       variantId: variant.id,
       legacyVariantId: toLegacyVariantId(variant.legacyResourceId),
       productId: variant.product?.id || "",
@@ -536,11 +541,11 @@ export async function getInventorySnapshots(params: {
       inventoryTracked: Boolean(variant.inventoryItem?.tracked),
       inventoryPolicy: variant.inventoryPolicy,
       availableForSale: Boolean(variant.availableForSale),
-      soldCount,
-      soldCountPending,
-      totalInventory,
+      soldCount: hideCounts ? 0 : soldCount,
+      soldCountPending: !hideCounts && soldCountPending,
+      totalInventory: hideCounts ? 0 : totalInventory,
       remainingInventory,
-      progressPercent,
+      progressPercent: hideCounts ? 0 : progressPercent,
     };
   });
 }
