@@ -468,7 +468,7 @@ export async function getInventorySnapshots(params: {
       link.variantId === variant.id &&
       link.productId === variant.product?.id &&
       link.productHandle === variant.product?.handle &&
-      link.title === variant.product?.title,
+      link.title === variant.product?.title.replace(/ +\[([1-9]|1[0-2])월 발송\]$/, ""),
     );
     const recoveredSoldCount = legacyLink
       ? clampQuantity(soldCounts.get(orphanedLineItemKey(legacyLink.title, null)))
