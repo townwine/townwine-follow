@@ -39,11 +39,73 @@ const valid = (ids: string[]) =>
   ids.length <= 200 &&
   new Set(ids).size === ids.length &&
   ids.every((id) => typeof id === "string" && /^\d{1,20}$/.test(id));
+async function liveList(view: string) {
+  const home = view === "home";
+  async function get(n: number) {
+    const url =
+      "https://town.wine/collections/all?sort_by=created-descending&" +
+      (home ? "filter.v.availability=1&" : "") +
+      "section_id=townwine-catalog-feed&page=" +
+      n;
+    for (let i = 0; i < 2; i++) {
+      try {
+        const r = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!r.ok) throw Error();
+        const raw = (await r.text()).match(
+          /<script[^>]*data-townwine-catalog-feed[^>]*>([\s\S]*?)<\/script>/i,
+        );
+        const data = JSON.parse(raw?.[1] || "");
+        if (data.page === n && Array.isArray(data.products)) return data;
+      } catch {}
+    }
+    throw Error("catalog");
+  }
+  const first = await get(1),
+    all = new Map<string, any>();
+  if (!Number.isInteger(first.totalPages) || first.totalPages > 150)
+    throw Error();
+  function merge(batch: any) {
+    for (const x of batch.products) all.set(String(x.id), x);
+  }
+  merge(first);
+  for (let n = 2; n <= first.totalPages; n += 4) {
+    const batch = await Promise.all(
+      Array.from({ length: Math.min(4, first.totalPages - n + 1) }, (_, i) =>
+        get(n + i),
+      ),
+    );
+    batch.forEach(merge);
+  }
+  return [...all.values()]
+    .filter((x) =>
+      home
+        ? x.variants.some(
+            (v: any) =>
+              v.available &&
+              (!Number.isFinite(Number(v.inventory_quantity)) ||
+                Number(v.inventory_quantity) > 0),
+          )
+        : view !== "permanent" ||
+          x.tags.some((t: string) => t.trim() === "상시판매"),
+    )
+    .sort(
+      (a, b) =>
+        (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0),
+    )
+    .map(
+      (x): Item => ({
+        id: String(x.id),
+        title: x.title,
+        image: (x.images?.[0]?.src || "").replace("width=960", "width=100"),
+      }),
+    );
+}
 export async function loader({ request }: LoaderFunctionArgs) {
   const { admin } = await authenticate.admin(request);
   const page =
     pages.find((p) => p.id === new URL(request.url).searchParams.get("view")) ||
     pages[0];
+  const feed = liveList(page.id).catch(() => null);
   const result = await (
     await admin.graphql(
       `#graphql
@@ -78,6 +140,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
   return {
     page,
+    catalog: await feed,
     items,
     digest: result.data.shop.selected?.compareDigest || "",
   };
@@ -172,11 +235,40 @@ function PageEditor() {
       say("");
     }
   }
+  const [search, searchFor] = useState(""),
+    [limit, setLimit] = useState(30);
+  const catalog = initial.catalog || [];
+  const visible = new Set(catalog.map((x) => x.id)),
+    fixed = new Set(items.map((x) => x.id));
+  const hidden = items.filter((x) => !visible.has(x.id));
+  const pinned = items.filter((x) => visible.has(x.id));
+  const rows = [...pinned, ...catalog.filter((x) => !fixed.has(x.id))];
+  const matches = rows
+    .map((x, i) => ({ x, i }))
+    .filter(
+      ({ x }) =>
+        x.title.toLowerCase().includes(search.trim().toLowerCase()) ||
+        (!!search.trim() && x.id.includes(search.trim())),
+    );
+  function top(x: Item) {
+    if (!fixed.has(x.id) && items.length >= 200)
+      return say("고정 상품은 200개까지 가능합니다. 먼저 고정을 해제하세요.");
+    change([x, ...items.filter((y) => y.id !== x.id)]);
+    searchFor("");
+    setLimit(30);
+    window.scrollTo(0, 0);
+  }
   function move(i: number, j: number) {
-    if (i < 0 || j < 0 || j >= items.length || i === j) return;
-    const next = [...items];
+    if (i < 0 || i === j || j < 0 || j >= rows.length) return;
+    if (!j) return top(rows[i]);
+    const next = [...rows];
     next.splice(j, 0, ...next.splice(i, 1));
-    change(next);
+    const count = Math.max(pinned.length, j + 1);
+    if (count + hidden.length > 200)
+      return say(
+        "세부 순서 조정은 상단 200개까지 가능합니다. 끌올은 모든 순위에서 가능합니다.",
+      );
+    change([...next.slice(0, count), ...hidden]);
   }
   async function add() {
     try {
@@ -202,6 +294,10 @@ function PageEditor() {
       ];
       if (next.length > 200) return say("최대 200개까지 추가할 수 있습니다.");
       change(next);
+      searchFor("");
+      setLimit(30);
+      if (chosen.some((x) => !visible.has(x.id)))
+        say("현재 노출 조건에 맞지 않는 상품은 별도 목록에서 확인하세요.");
     } catch {
       say("상품 검색창을 열지 못했습니다.");
     }
@@ -262,81 +358,155 @@ function PageEditor() {
       </aside>
       <section>
         <header>
-          <strong>상단 노출 상품 · {items.length}</strong>
-          <button disabled={busy} onClick={add}>
+          <strong>
+            {dirty ? "저장 후 예상 순서" : "현재 노출 순서"} · {rows.length}개
+          </strong>
+          <button
+            disabled={busy || dirty}
+            onClick={() => window.location.reload()}
+          >
+            새로고침
+          </button>
+          <button
+            className="primary"
+            disabled={busy || !initial.catalog}
+            onClick={add}
+          >
             ＋ 상품 검색 및 추가
           </button>
         </header>
-        {!items.length && (
-          <div
-            style={{
-              padding: "36px 16px",
-              textAlign: "center",
-              background: "#fafaf8",
-            }}
-          >
-            상단에 보여줄 상품을 검색해 추가하세요.
-            <br />
-            여러 상품을 한 번에 선택할 수 있습니다.
-          </div>
-        )}
-        {items.map((x, i) => (
-          <article
-            key={x.id}
-            draggable={!busy}
-            onDragStart={(e) => {
-              setDrag(i);
-              e.dataTransfer.setData("text/plain", x.id);
-            }}
-            onDragEnd={() => setDrag(-1)}
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-              e.preventDefault();
-              move(drag, i);
-              setDrag(-1);
-            }}
-          >
-            <span>⠿　{i + 1}</span>
-            {x.image && (
-              <img
-                draggable={false}
-                src={x.image}
-                alt=""
-                width="38"
-                height="50"
+        {!initial.catalog ? (
+          <p role="alert">
+            사이트 목록을 불러오지 못했습니다. 새로고침해 주세요.
+          </p>
+        ) : (
+          <>
+            <div style={{ padding: "0 14px 14px" }}>
+              <small>
+                상단 고정 {pinned.length}개 · 나머지는 최신순입니다. 상품을
+                추가하면 맨 위에 고정됩니다.
+              </small>
+              <input
+                aria-label="목록에서 상품 찾기"
+                placeholder="상품명 또는 상품 ID로 현재 순서 찾기"
+                value={search}
+                onChange={(e) => {
+                  searchFor(e.target.value);
+                  setLimit(30);
+                }}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: 10,
+                  borderRadius: 8,
+                  border: "1px solid #ccc",
+                  marginTop: 10,
+                }}
               />
+            </div>
+            {!!hidden.length && (
+              <div style={{ background: "#fff6df", padding: 14 }}>
+                <b>현재 미노출 · {hidden.length}개</b> · 재고, 공개 상태와
+                태그를 확인하세요.
+                {hidden.map((x) => (
+                  <article key={x.id}>
+                    <strong>{x.title}</strong>
+                    <button
+                      disabled={busy}
+                      onClick={() => change(items.filter((y) => y.id !== x.id))}
+                    >
+                      고정 해제
+                    </button>
+                  </article>
+                ))}
+              </div>
             )}
-            <strong>{x.title}</strong>
-            <button disabled={busy || !i} onClick={() => move(i, 0)}>
-              맨 위로
-            </button>
-            <button
-              aria-label={x.title + " 위로"}
-              disabled={busy || !i}
-              onClick={() => move(i, i - 1)}
-            >
-              ↑
-            </button>
-            <button
-              aria-label={x.title + " 아래로"}
-              disabled={busy || i === items.length - 1}
-              onClick={() => move(i, i + 1)}
-            >
-              ↓
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => change(items.filter((y) => y.id !== x.id))}
-            >
-              고정 해제
-            </button>
-          </article>
-        ))}
+            {!matches.length && (
+              <div style={{ padding: 24 }}>
+                {search
+                  ? "검색 결과가 없습니다."
+                  : "현재 노출되는 상품이 없습니다."}
+              </div>
+            )}
+            {matches.slice(0, limit).map(({ x, i }) => (
+              <article
+                key={x.id}
+                draggable={!busy && !search}
+                onDragStart={(e) => {
+                  setDrag(i);
+                  e.dataTransfer.setData("text/plain", x.id);
+                }}
+                onDragEnd={() => setDrag(-1)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  move(drag, i);
+                  setDrag(-1);
+                }}
+              >
+                <span>⠿　{i + 1}</span>
+                {x.image && (
+                  <img
+                    loading="lazy"
+                    draggable={false}
+                    src={x.image}
+                    alt=""
+                    width="38"
+                    height="50"
+                  />
+                )}
+                <strong>
+                  {fixed.has(x.id) && (
+                    <small style={{ color: "#176248" }}>고정 · </small>
+                  )}
+                  {x.title}
+                </strong>
+                <button
+                  disabled={busy || (!i && fixed.has(x.id))}
+                  onClick={() => top(x)}
+                >
+                  {i ? "끌올" : "상단 고정"}
+                </button>
+                <button
+                  aria-label={x.title + " 위로"}
+                  disabled={busy || !i}
+                  onClick={() => move(i, i - 1)}
+                >
+                  ↑
+                </button>
+                <button
+                  aria-label={x.title + " 아래로"}
+                  disabled={busy || i === rows.length - 1}
+                  onClick={() => move(i, i + 1)}
+                >
+                  ↓
+                </button>
+                {fixed.has(x.id) && (
+                  <button
+                    disabled={busy}
+                    onClick={() => change(items.filter((y) => y.id !== x.id))}
+                  >
+                    고정 해제
+                  </button>
+                )}
+              </article>
+            ))}
+            {matches.length > limit && (
+              <button
+                style={{ margin: 14 }}
+                onClick={() => setLimit(limit + 30)}
+              >
+                더 보기 · {limit} / {matches.length}
+              </button>
+            )}
+          </>
+        )}
       </section>
       <footer>
         <strong role="status">
           {busy
-            ? "저장 중…"
+            ? "처리 중…"
             : msg ||
               (dirty
                 ? "저장 전 변경 사항이 있습니다."
