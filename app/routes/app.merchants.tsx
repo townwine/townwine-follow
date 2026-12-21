@@ -141,7 +141,7 @@ export default function Merchants() {
             target="_blank"
             rel="noreferrer"
           >
-            매장에서 확인 ↗
+            사이트 반영 확인하기 ↗
           </a>
           {!opened && (
             <button className="primary" onClick={() => open("")}>
