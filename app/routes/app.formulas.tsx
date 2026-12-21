@@ -1,3 +1,4 @@
+import scriptSource from "../../deploy/quote-sheet-webhook.gs?raw";
 import { useState } from "react";
 import {
   useFetcher,
@@ -24,6 +25,7 @@ import {
 export async function loader({ request }: LoaderFunctionArgs) {
   const { session } = await authenticate.admin(request);
   return {
+    scriptSource,
     items: (Object.keys(quoteCurrency) as QuoteCountry[]).map((country) => ({
       country,
       label: registrationCountries[country],
@@ -97,7 +99,7 @@ const css = `
 @media(max-width:850px){.qr{padding:12px}.qr .cols{grid-template-columns:1fr}.qr textarea{height:330px}}
 `;
 export default function Formulas() {
-  const { items } = useLoaderData<typeof loader>();
+  const { items, scriptSource: original } = useLoaderData<typeof loader>();
   const [idx, select] = useState(0);
   const item = items[idx];
   return (
@@ -113,6 +115,13 @@ export default function Formulas() {
           사이트 반영 확인하기 ↗
         </a>
       </div>
+      <details style={{marginBlock:16}}>
+        <summary style={{cursor:"pointer",fontWeight:600}}>Apps Script 원본 보기</summary>
+        <p>견적표 연동용 quote-sheet-webhook.gs · 읽기 전용 · {original.trimEnd().split("\n").length}줄</p>
+        <p>앱 배포에 포함된 소스입니다. Google에서 직접 수정한 내용은 다를 수 있습니다. 국가별 견적 계산식은 아래 편집기에서 수정하세요.</p>
+        <pre aria-label="Apps Script 원본" tabIndex={0} style={{maxHeight:"55vh",overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#182029",color:"#f1f5fa",padding:16,borderRadius:10,font:"13px/1.65 monospace",userSelect:"text"}}>{original}</pre>
+        <a download="quote-sheet-webhook.gs" href={"data:text/plain;charset=utf-8,"+encodeURIComponent(original)}>원본 파일 다운로드</a>
+      </details>
       <p>
         공구 등록과 견적 미리보기의 새 계산에 적용됩니다. 기존 견적과 외부
         AppSheet는 유지됩니다.
