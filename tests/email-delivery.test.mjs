@@ -369,6 +369,7 @@ for (const [file, topic] of [
 ]) {
   test(`${topic} requests redelivery on partial failure and acknowledges success`, async () => {
     let failedCount = 1;
+    const procurementCalls = [];
     const process = {
       processProductWebhookEvent: async () => ({
         notification: { failedCount },
@@ -394,6 +395,7 @@ for (const [file, topic] of [
       },
       "../services/latest-deals.server": { invalidateLatestDealsCache() {} },
       "../services/product-webhook-processing.server": process,
+      "../services/quote-procurement.server": { processProductProcurement: async (shop, productId) => { procurementCalls.push({shop, productId}); } },
       "./product-webhook-processing.server": process,
       "../services/webhook-observability.server": observability,
       "./webhook-observability.server": observability,
@@ -407,5 +409,9 @@ for (const [file, topic] of [
     assert.equal((await action(args)).status, 503);
     failedCount = 0;
     assert.equal((await action(args)).status, 200);
+    if(topic === "PRODUCTS_UPDATE") {
+      assert.equal(procurementCalls.length, 2);
+      assert.deepEqual(procurementCalls[0], {shop: identity.shop, productId: "gid://shopify/Product/2"});
+    }
   });
 }

@@ -46,8 +46,9 @@ export function registeredTotal(registration:Registration):string {
   return (cents/100n).toString()+'.'+(cents%100n).toString().padStart(2,'0');
 }
 
-// Keep per-order quantities so edits/refunds replace old values, never increment them twice.
-export async function refreshPaidQuantities(admin:DraftAdmin,productId:string,ledger:OrderLedger,now=new Date()):Promise<OrderLedger>{
+// Count accepted orders before capture, retaining per-order quantities so edits,
+// cancellations and refunds replace old values rather than incrementing twice.
+export async function refreshProcurementQuantities(admin:DraftAdmin,productId:string,ledger:OrderLedger,now=new Date()):Promise<OrderLedger>{
   const from=new Date(ledger.checkpoint);
   if(!Number.isFinite(from.getTime())||now.getTime()-from.getTime()>59*86400000){
     throw new Error('주문 동기화 공백이 59일을 초과했습니다. 전체 주문 확인 후 재처리 필요');
@@ -58,14 +59,14 @@ export async function refreshPaidQuantities(admin:DraftAdmin,productId:string,le
   const seen=new Set<string>();
   do{
     const data: {orders:Page<Order>}=await queryProcurement(admin,`query ProcurementOrders($search:String!,$after:String){
-      orders(first:10,after:$after,sortKey:UPDATED_AT,query:$search){
-        nodes{id test cancelledAt displayFinancialStatus lineItems(first:20){nodes{currentQuantity product{id}} pageInfo{hasNextPage endCursor}}}
+      orders(first:50,after:$after,sortKey:UPDATED_AT,query:$search){
+        nodes{id test cancelledAt displayFinancialStatus lineItems(first:5){nodes{currentQuantity product{id}} pageInfo{hasNextPage endCursor}}}
         pageInfo{hasNextPage endCursor}
       }
     }`,{search,after});
     for(const order of data.orders.nodes){
       let quantity=0;
-      if(!order.test&&!order.cancelledAt&&['PAID','PARTIALLY_REFUNDED'].includes(order.displayFinancialStatus)){
+      if(!order.test&&!order.cancelledAt&&['AUTHORIZED','PAID','PARTIALLY_PAID','PARTIALLY_REFUNDED'].includes(order.displayFinancialStatus)){
         let lines=order.lineItems;
         const lineCursors=new Set<string>();
         for(;;){

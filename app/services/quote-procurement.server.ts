@@ -1,12 +1,12 @@
 import {prisma} from '../db.server';
 import {deliverEmailMessage, getEmailDeliveryRuntimeStatus} from './email.server';
 import {refreshingNotificationAdmin} from './notification-query.server';
-import {isSoldOut, queryProcurement, refreshPaidQuantities, registeredTotal, type OrderLedger, type Registration, type StockProduct} from './quote-procurement-data.server';
+import {isSoldOut, queryProcurement, refreshProcurementQuantities, registeredTotal, type OrderLedger, type Registration, type StockProduct} from './quote-procurement-data.server';
 
 export const PROCUREMENT_RECIPIENTS=['ted1990@gmail.com','info@town.wine'] as const;
 export const PROCUREMENT_COUNTRIES:readonly string[]=['US','FR','DE','GB','HK','JP'];
-type Notice = {registration:Registration; paidQuantity:number; productUrl:string; detectedAt:string; country?:string; nickname?:string};
-type State = OrderLedger & {notice?:Notice; sentTo?:string[]};
+type Notice = {registration:Registration; paidQuantity?:number; orderedQuantity?:number; productUrl:string; detectedAt:string; country?:string; nickname?:string};
+type State = OrderLedger & {orderBasis?:'authorized-or-paid-v1';notice?:Notice; sentTo?:string[]};
 const escapeHtml=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 
 export function procurementEmail(notice:Notice){
@@ -24,7 +24,9 @@ export function procurementEmail(notice:Notice){
     '발주 수량: '+r.quantity+'병',
     ...(r.items?r.items.flatMap(item=>['상품: '+item.title,'판매처: '+item.sourceUrl,'수량: '+item.quantity+'병 · 병당 '+item.unitPrice+' '+item.currency]):['등록 판매가 (병당): '+r.unitPrice+' '+r.currency]),
     '판매 상품 금액 (등록 판매가 × 등록 병수): '+registeredTotal(r)+' '+r.currency,
-    '확인된 결제 완료 수량: '+notice.paidQuantity+'병',
+    ...(notice.orderedQuantity!==undefined
+      ? ['발송 기준: 정상 주문으로 공구 수량 품절 (카드 매입 완료 여부와 무관)','확인된 정상 주문 수량: '+notice.orderedQuantity+'병']
+      : ['확인된 결제 완료 수량: '+notice.paidQuantity+'병']),
     '타운와인 상품: '+notice.productUrl,
     '품절 확인 시각: '+notice.detectedAt,
     '',
@@ -73,16 +75,20 @@ export async function processQuoteProcurement(id:string){
         await prisma.quoteDraftRequest.update({where:{id},data:{procurementRegistration:JSON.stringify(registration)}});
       }
       registeredTotal(registration);
-      // Continue syncing while unsold, retaining paid counts beyond Shopify's 60-day order window.
-      const ledger=await refreshPaidQuantities(admin,row.productId!,state);
-      state={...state,...ledger};
+      // Old ledgers counted only captured orders. Rebuild once from registration
+      // so already-authorized orders are not lost behind the old checkpoint.
+      const baseline=state.orderBasis==='authorized-or-paid-v1'
+        ? state : {checkpoint:row.createdAt.toISOString(),orders:{}};
+      const ledger=await refreshProcurementQuantities(admin,row.productId!,baseline);
+      state={...state,...ledger,orderBasis:'authorized-or-paid-v1'};
       await persist();
-      const paidQuantity=Object.values(state.orders).reduce((sum,n)=>sum+n,0);
-      if(!isSoldOut(data.product)||paidQuantity<registration.quantity)return;
+      const orderedQuantity=Object.values(state.orders).reduce((sum,n)=>sum+n,0);
+      // Zero inventory alone also occurs on cancelled/abandoned registrations.
+      if(!isSoldOut(data.product)||orderedQuantity<registration.quantity)return;
       if(Date.now()-row.createdAt.getTime()>59*86400000){
         throw new Error('장기 공구의 과거 주문 취소·환불 확인 필요. 자동 발주 알림 보류');
       }
-      state.notice={registration,paidQuantity,productUrl:'https://'+row.shop+'/products/'+encodeURIComponent(data.product.handle),detectedAt:new Date().toISOString()};
+      state.notice={registration,orderedQuantity,productUrl:'https://'+row.shop+'/products/'+encodeURIComponent(data.product.handle),detectedAt:new Date().toISOString()};
       state.sentTo=[];
       await persist();
     }
@@ -101,11 +107,18 @@ export async function processQuoteProcurement(id:string){
     }
     await prisma.quoteDraftRequest.updateMany({where:{id,procurementLeaseAt:lease},data:{procurementSentAt:new Date(),procurementError:null}});
   }catch(error){
+    console.error('[quote-procurement] processing failed',{requestId:id,message:error instanceof Error?error.message:'Unknown error'});
     await prisma.quoteDraftRequest.updateMany({where:{id,procurementLeaseAt:lease},data:{procurementError:error instanceof Error?error.message:'발주 알림 확인 실패'}});
     throw error;
   }finally{
     await prisma.quoteDraftRequest.updateMany({where:{id,procurementLeaseAt:lease},data:{procurementLeaseAt:null}});
   }
+}
+
+// Product webhooks use the same DB lease and recipient idempotency as the worker.
+export async function processProductProcurement(shop:string,productId:string){
+  const rows=await prisma.quoteDraftRequest.findMany({where:{shop,productId,procurementSentAt:null},select:{id:true}});
+  for(const row of rows)await processQuoteProcurement(row.id);
 }
 
 let running=false;

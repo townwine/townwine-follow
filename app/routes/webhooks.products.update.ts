@@ -2,6 +2,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import { invalidateLatestDealsCache } from "../services/latest-deals.server";
 import { processProductWebhookEvent } from "../services/product-webhook-processing.server";
+import { processProductProcurement } from "../services/quote-procurement.server";
 import { recordWebhookEvent } from "../services/webhook-observability.server";
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -47,6 +48,9 @@ export async function action({ request }: ActionFunctionArgs) {
   });
 
   invalidateLatestDealsCache(shop);
+
+  // Check sellout before unrelated collector/follower work can fail or retry.
+  await processProductProcurement(shop, productId);
 
   const result = await processProductWebhookEvent({
     admin,
