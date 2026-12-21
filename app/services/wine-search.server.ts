@@ -300,7 +300,7 @@ const crawlCache = new Map<string, { time: number; result: WineResult }>();
 let crawlBlockedUntil = 0;
 let windowStart = 0,
   requests = 0;
-export async function searchWine(query: WineQuery): Promise<WineResult> {
+export async function searchWine(query: WineQuery, registry?: {version:string;rows:typeof merchantRegistry;safeFetch:typeof fetch}): Promise<WineResult> {
   const config = apiConfig();
   const crawl = process.env.WINE_SEARCHER_MODE !== "api";
   if (!crawl && !config)
@@ -312,7 +312,7 @@ export async function searchWine(query: WineQuery): Promise<WineResult> {
     process.env.WINE_SEARCHER_MODE !== "api" &&
     process.env.WINE_SEARCHER_MODE !== "crawl";
   const searchQuery = direct ? { ...query, location: "ALL" } : query;
-  const key = JSON.stringify([direct, crawl, searchQuery]);
+  const key = JSON.stringify([direct, crawl, searchQuery,registry?.version]);
   const cached = crawlCache.get(key);
   if (crawl && cached && Date.now() - cached.time < 15 * 60_000)
     return cached.result;
@@ -336,7 +336,7 @@ export async function searchWine(query: WineQuery): Promise<WineResult> {
   const task = (async () => {
     if (direct) {
       const { searchMerchants } = await import("./wine-merchants.server");
-      const result = await searchMerchants(searchQuery);
+      const result = await searchMerchants(searchQuery,fetch,registry);
       if (crawlCache.size >= 100)
         crawlCache.delete(crawlCache.keys().next().value!);
       if (result.coverage?.succeeded)

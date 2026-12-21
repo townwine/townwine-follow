@@ -33,7 +33,9 @@ export function renderWineSearchPage({
   result,
   error,
   available,
+  shops = MERCHANT_DIRECTORY,
 }: {
+  shops?: typeof MERCHANT_DIRECTORY;
   query?: WineQuery;
   result?: WineResult;
   error?: string;
@@ -44,7 +46,7 @@ export function renderWineSearchPage({
     result?.offers.filter(
       (o) => !query || query.location === "ALL" || o.country === query.location,
     ) || [];
-  const directory = MERCHANT_DIRECTORY.filter(
+  const directory = shops.filter(
     (m) =>
       m.origin &&
       (!query || query.location === "ALL" || m.country === query.location),

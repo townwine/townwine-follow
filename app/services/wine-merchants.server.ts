@@ -418,7 +418,7 @@ function merchantSearch(merchant: Merchant, query: WineQuery) {
   }
   return search;
 }
-async function searchMerchant(
+export async function searchMerchant(
   merchant: Merchant,
   query: WineQuery,
   fetcher: typeof fetch,
@@ -601,8 +601,10 @@ export async function withDeadline<T>(
 export async function searchMerchants(
   query: WineQuery,
   fetcher: typeof fetch = fetch,
+  registry?: {rows:(Merchant & {managed?:boolean})[];safeFetch:typeof fetch},
 ): Promise<WineResult> {
-  const selected = merchants.filter(
+  const shops: (Merchant & {managed?:boolean})[] = registry?.rows ?? merchants;
+  const selected = shops.filter(
     (m) =>
       (query.location === "ALL" || m.country === query.location) &&
       m.status === "enabled",
@@ -611,7 +613,7 @@ export async function searchMerchants(
     () => undefined,
   );
   const results = await Promise.allSettled(
-    selected.map((m) => withDeadline(searchMerchant(m, query, fetcher), 9500)),
+    selected.map((m) => withDeadline(searchMerchant(m, query, m.managed && registry ? registry.safeFetch : fetcher), 9500)),
   );
   const offers = results.flatMap((r) =>
     r.status === "fulfilled" ? r.value.offers : [],
@@ -633,7 +635,7 @@ export async function searchMerchants(
     source: "merchants",
     fxDate: fx?.date,
     coverage: {
-      registered: merchants.filter(
+      registered: shops.filter(
         (m) => query.location === "ALL" || m.country === query.location,
       ).length,
       searched: selected.length,
