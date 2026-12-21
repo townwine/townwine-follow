@@ -2,7 +2,7 @@ import {readMarketHandoff} from '../services/market-handoff';
 import {loader as demandLoader} from './apps.townwine-follow.demand-surveys';
 import type {LoaderFunctionArgs, ActionFunctionArgs} from 'react-router';
 import {authenticate} from '../shopify.server';
-import {calculateDemandQuote} from '../services/demand-quote';
+import {activeQuote} from '../services/quote-rules.server';
 import {registrationRates,parseRegistrationInput,previewRegistration} from '../services/quote-preview.server';
 import {renderGroupRegistration} from '../services/group-registration-page.server';
 import {renderQuotePreview} from '../services/quote-preview-page.server';
@@ -54,7 +54,7 @@ export async function action({request}:ActionFunctionArgs){
   if(intent==='label-image'){const bytes=await fetchLabelImage(String(form.get('imageUrl')||''));const type=imageFileType(bytes);return Response.json({image:'data:'+type.mime+';base64,'+bytes.toString('base64')},{headers});}
   if(intent==='extract')return Response.json({product:await previewRegistration(String(form.get('url')||''))},{headers});
   if(intent==='quote'){
-   const input=parseRegistrationInput(form),quote=calculateDemandQuote(input,await registrationRates(input.country));
+   const input=parseRegistrationInput(form),quote=activeQuote(context.session?.shop || shop,input,await registrationRates(input.country));
    const quoteToken=issueQuoteToken({input,quote,shop,customerId},process.env.SHOPIFY_API_SECRET||'');
    return Response.json({quote,quoteToken},{headers});
   }
