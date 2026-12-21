@@ -175,8 +175,8 @@ export default function Picks() {
         </label>
         <p>
           {cfg.auto
-            ? "공개 프로필 중 최대 12명을 불러옵니다. 직접 등록하면 수동 추천으로 전환됩니다."
-            : "등록한 순서대로 최대 4명이 보입니다. 이미 팔로우한 컬렉터는 건너뜁니다."}
+            ? "전체 공개 컬렉터 중 팔로워가 많은 순으로 최대 6명이 표시됩니다. 직접 등록하면 등록한 사람만 추천합니다."
+            : "등록한 컬렉터 중 팔로워가 많은 순으로 최대 6명이 보입니다. 동점일 때만 목록 순서를 따릅니다."}
         </p>
       </section>
       <div className="cols">
@@ -215,7 +215,7 @@ export default function Picks() {
           <small>새 프로필은 앱의 Collectors 메뉴에서 등록하세요.</small>
         </section>
         <section>
-          <h2>추천 순서 · {cfg.handles.length} / 12</h2>
+          <h2>추천 대상 · {cfg.handles.length} / 12</h2>
           {!cfg.handles.length && (
             <p>추천할 컬렉터를 검색하고 ＋ 등록을 누르세요.</p>
           )}
@@ -249,7 +249,7 @@ export default function Picks() {
               </button>
             </article>
           ))}
-          <small>추천에서 제외해도 프로필과 팔로워는 유지됩니다.</small>
+          <small>화살표로 동점 순서를 정하세요. 추천에서 제외해도 프로필과 팔로워는 유지됩니다.</small>
         </section>
       </div>
       <footer>
