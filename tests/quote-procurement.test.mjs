@@ -59,7 +59,7 @@ function harness({stock=product,ordered=6,failRecipient='',mode='live',country='
     '../db.server':{prisma:{quoteDraftRequest:db}},
     './email.server':{getEmailDeliveryRuntimeStatus:()=>({mode}),deliverEmailMessage:async p=>{calls.push(p);if(p.to===failure)throw Error('delivery failed');return {mode:'resend',isTestOverride:false};}},
     './notification-query.server':{refreshingNotificationAdmin:a=>a},
-    './quote-procurement-data.server':{...data,queryProcurement:async()=>({product:stock,shop:{currencyCode:'HKD'}}),refreshProcurementQuantities:async(_admin,_id,baseline)=>{callsToLedger.push(baseline);return {checkpoint:new Date().toISOString(),orders:ordered?{authorized:ordered}:{}};}},
+    './quote-procurement-data.server':{...data,queryProcurement:async()=>({product:stock,shop:{currencyCode:'HKD'}}),refreshProcurementQuantities:async(_admin,_id,baseline,_now,uncapturedOnly)=>{callsToLedger.push({...baseline,uncapturedOnly});return {checkpoint:new Date().toISOString(),orders:ordered?{authorized:ordered}:{}};}},
     '../shopify.server':{unauthenticated:{admin:async()=>({admin:{}})}},
   });
   return {service,row,calls,callsToLedger,allowDelivery:()=>{failure='';}};
@@ -126,14 +126,15 @@ test('procurement email identifies quote destination and registering customer sa
   assert(legacy.text.includes('공구 등록 고객 닉네임: 미등록'));
 });
 
-test('existing unsent sellouts rebuild old paid ledger and send authorized orders without capture',async()=>{
+test('existing unsent sellouts backfill authorization while preserving the paid ledger',async()=>{
   const h=harness({ordered:6});
   h.row.createdAt=new Date(Date.now()-7*86400000);
-  h.row.procurementState=JSON.stringify({checkpoint:'2020-01-01',orders:{}});
+  h.row.procurementState=JSON.stringify({checkpoint:new Date().toISOString(),orders:{paid:2}});
   await h.service.processQuoteProcurement('request');
   assert.equal(h.calls.length,2);
-  assert.equal(h.callsToLedger[0].checkpoint,h.row.createdAt.toISOString());
-  assert.deepEqual(JSON.parse(JSON.stringify(h.callsToLedger[0].orders)),{});
+  assert.equal(h.callsToLedger[1].checkpoint,h.row.createdAt.toISOString());
+  assert.equal(h.callsToLedger[1].uncapturedOnly,true);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.callsToLedger[0].orders)),{paid:2});
   assert(h.row.procurementSentAt);
   assert(!h.calls[0].text.includes('확인된 결제 완료 수량'));
   assert(h.calls[0].text.includes('카드 매입 완료 여부와 무관'));
@@ -154,5 +155,15 @@ test('migrated order ledger retains its checkpoint on subsequent checks',async()
   await h.service.processQuoteProcurement('request');
   const saved=JSON.parse(h.row.procurementState);
   await h.service.processQuoteProcurement('request');
-  assert.equal(h.callsToLedger[1].checkpoint,saved.checkpoint);
+  assert.equal(h.callsToLedger[2].checkpoint,saved.checkpoint);
+});
+
+test('migration queries only uncaptured history and preserves already counted paid orders',async()=>{
+  const admin={graphql:async(q,{variables})=>{
+    assert(variables.search.includes('(financial_status:authorized OR financial_status:partially_paid)'));
+    assert(variables.search.includes('created_at:>='));
+    return {ok:true,json:async()=>({data:{orders:page([order('authorized',[line(4)],{displayFinancialStatus:'AUTHORIZED'})])}})};
+  }};
+  const ledger=await data.refreshProcurementQuantities(admin,'product',{checkpoint:new Date().toISOString(),orders:{paid:2}},new Date(),true);
+  assert.deepEqual(JSON.parse(JSON.stringify(ledger.orders)),{paid:2,authorized:4});
 });

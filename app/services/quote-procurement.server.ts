@@ -75,11 +75,15 @@ export async function processQuoteProcurement(id:string){
         await prisma.quoteDraftRequest.update({where:{id},data:{procurementRegistration:JSON.stringify(registration)}});
       }
       registeredTotal(registration);
-      // Old ledgers counted only captured orders. Rebuild once from registration
-      // so already-authorized orders are not lost behind the old checkpoint.
-      const baseline=state.orderBasis==='authorized-or-paid-v1'
-        ? state : {checkpoint:row.createdAt.toISOString(),orders:{}};
-      const ledger=await refreshProcurementQuantities(admin,row.productId!,baseline);
+      // Preserve the existing paid ledger and sync its recent changes first.
+      // Migration only backfills currently authorized/partially-paid orders,
+      // avoiding a full historical order scan for every existing registration.
+      let ledger=await refreshProcurementQuantities(admin,row.productId!,state);
+      if(state.orderBasis!=='authorized-or-paid-v1'){
+        ledger=await refreshProcurementQuantities(admin,row.productId!,
+          {checkpoint:row.createdAt.toISOString(),orders:ledger.orders},
+          new Date(ledger.checkpoint),true);
+      }
       state={...state,...ledger,orderBasis:'authorized-or-paid-v1'};
       await persist();
       const orderedQuantity=Object.values(state.orders).reduce((sum,n)=>sum+n,0);

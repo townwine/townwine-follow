@@ -48,13 +48,15 @@ export function registeredTotal(registration:Registration):string {
 
 // Count accepted orders before capture, retaining per-order quantities so edits,
 // cancellations and refunds replace old values rather than incrementing twice.
-export async function refreshProcurementQuantities(admin:DraftAdmin,productId:string,ledger:OrderLedger,now=new Date()):Promise<OrderLedger>{
+export async function refreshProcurementQuantities(admin:DraftAdmin,productId:string,ledger:OrderLedger,now=new Date(),uncapturedOnly=false):Promise<OrderLedger>{
   const from=new Date(ledger.checkpoint);
   if(!Number.isFinite(from.getTime())||now.getTime()-from.getTime()>59*86400000){
     throw new Error('주문 동기화 공백이 59일을 초과했습니다. 전체 주문 확인 후 재처리 필요');
   }
   const orders={...ledger.orders};
-  const search=`status:any updated_at:>='${new Date(from.getTime()-120000).toISOString()}' updated_at:<='${now.toISOString()}'`;
+  const search=uncapturedOnly
+    ? `status:any (financial_status:authorized OR financial_status:partially_paid) created_at:>='${from.toISOString()}' created_at:<='${now.toISOString()}'`
+    : `status:any updated_at:>='${new Date(from.getTime()-120000).toISOString()}' updated_at:<='${now.toISOString()}'`;
   let after:string|null=null;
   const seen=new Set<string>();
   do{
