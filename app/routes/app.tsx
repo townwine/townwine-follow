@@ -34,6 +34,7 @@ export default function App() {
         <s-link href="/app/merchants">시장가격 쇼핑몰 관리</s-link>
         <s-link href="/app/formulas">견적 계산식 관리</s-link>
         <s-link href="/app/product-order">상품 순서 정렬</s-link>
+        <s-link href="/app/recommendations">추천 컬렉터 관리</s-link>
       </s-app-nav>
       <Outlet />
     </AppProvider>
