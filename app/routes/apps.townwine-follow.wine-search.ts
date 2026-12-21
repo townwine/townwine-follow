@@ -1,3 +1,4 @@
+import {publicRegistry} from "../services/merchant-admin.server";
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import {
@@ -10,8 +11,10 @@ import type { WineQuery, WineResult } from "../services/wine-search.server";
 import { renderWineSearchPage } from "../services/wine-search-page.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  await authenticate.public.appProxy(request);
+  const context = await authenticate.public.appProxy(request);
   const params = new URL(request.url).searchParams;
+  const shop = context.session?.shop || params.get("shop");
+  const registry = shop ? publicRegistry(shop) : undefined;
   const available = wineSearchAvailable();
   let query: WineQuery | undefined,
     result: WineResult | undefined,
@@ -20,7 +23,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (params.has("q")) {
     try {
       query = parseWineQuery(params);
-      result = await searchWine(query);
+      result = await searchWine(query,registry);
     } catch (caught) {
       if (!(caught instanceof WineSearchError)) throw caught;
       error = caught.message;
@@ -29,7 +32,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
     }
   }
   return new Response(
-    renderWineSearchPage({ query, result, error, available }),
+    renderWineSearchPage({ query, result, error, available,shops:registry?.rows }),
     {
       status,
       headers: {
