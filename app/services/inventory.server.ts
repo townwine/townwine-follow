@@ -62,6 +62,7 @@ type SoldCountState = {
 
 type InventoryVariantNode = {
   id: string;
+  createdAt?: string;
   legacyResourceId: string | number;
   inventoryPolicy: string;
   inventoryQuantity: number | null;
@@ -80,7 +81,9 @@ type InventoryVariantNode = {
 type OrdersQueryResponse = {
   orders: {
     nodes: Array<{
+      id: string;
       lineItems: {
+        pageInfo?: {hasNextPage:boolean;endCursor:string|null};
         nodes: Array<{
           currentQuantity: number;
           title: string;
@@ -270,6 +273,7 @@ async function fetchVariants(
             ... on ProductVariant {
               id
               legacyResourceId
+              createdAt
               inventoryPolicy
               inventoryQuantity
               availableForSale
@@ -299,6 +303,7 @@ async function fetchVariants(
 
 async function fetchSoldCounts(
   admin: AdminGraphqlClient,
+  since?: string,
 ) {
   const soldCounts = new Map<string, number>();
   let cursor: string | null = null;
@@ -308,16 +313,18 @@ async function fetchSoldCounts(
     const data: OrdersQueryResponse = await runAdminQuery<OrdersQueryResponse>(
       admin,
       `#graphql
-        query InventoryOrders($after: String) {
+        query InventoryOrders($after: String, $filter: String!) {
           orders(
             first: ${ORDERS_PAGE_SIZE}
             after: $after
             sortKey: CREATED_AT
             reverse: true
-            query: "status:any"
+            query: $filter
           ) {
             nodes {
-              lineItems(first: ${ORDER_LINE_ITEMS_PAGE_SIZE}) {
+              id
+              lineItems(first: ${since ? 5 : ORDER_LINE_ITEMS_PAGE_SIZE}) {
+                pageInfo {hasNextPage endCursor}
                 nodes {
                   currentQuantity
                   title
@@ -337,11 +344,25 @@ async function fetchSoldCounts(
           }
         }
       `,
-      { after: cursor },
+      { after: cursor, filter: since ? "status:any created_at:>='"+since+"'" : "status:any" },
     );
 
     for (const order of data.orders.nodes) {
-      for (const lineItem of order.lineItems.nodes) {
+      const lines = order.lineItems.nodes;
+      let page = order.lineItems.pageInfo;
+      while (page?.hasNextPage) {
+        if (!page.endCursor) throw Error("Missing line cursor");
+        const extra = await runAdminQuery<{order: OrdersQueryResponse["orders"]["nodes"][number]}>(
+          admin, `query RemainingInventoryLines($id: ID!, $after: String!) {
+            order(id: $id) { lineItems(first: 100, after: $after) {
+              nodes { currentQuantity title variantTitle variant { id } }
+              pageInfo { hasNextPage endCursor }
+            } }
+          }`, {id:order.id,after:page.endCursor});
+        lines.push(...extra.order.lineItems.nodes);
+        page = extra.order.lineItems.pageInfo;
+      }
+      for (const lineItem of lines) {
         // Preserve disconnected historical lines in the cache as well. Recovery
         // is applied only to explicitly verified product/variant identities below.
         const variantId = lineItem.variant?.id ||
@@ -472,6 +493,38 @@ async function getCachedSoldCounts(params: {
   };
 }
 
+// A variant cannot have sales before its creation. Keep this bounded
+// window separate so it can never replace an older product's lifetime totals.
+const recentSales = new Map<string, SoldCountCacheEntry>();
+const recentWindow = 3 * 86400000;
+async function recentCounts(admin: AdminGraphqlClient, shop: string) {
+  const key = normalizeShop(shop);
+  let entry = recentSales.get(key);
+  if (!entry) {
+    entry = {value:null,expiresAt:0,promise:null};
+    recentSales.set(key,entry);
+  }
+  const current = entry;
+  if (!current.promise && Date.now() >= current.expiresAt) {
+    const since = new Date(Date.now()-recentWindow-60000).toISOString();
+    current.promise = fetchSoldCounts(admin,since).then(counts=>{
+      current.value=counts;
+      current.expiresAt=Date.now()+30000;
+      return counts;
+    }).catch(error=>{
+      console.error("[inventory] recent orders refresh failed",String(error));
+      current.expiresAt=Date.now()+3000;
+      current.value=null;
+      return new Map<string,number>();
+    }).finally(()=>{current.promise=null;});
+  }
+  if (current.promise) {
+    const done = await Promise.race([current.promise,sleep(1200)]);
+    if (!done) return null;
+  }
+  return current.value;
+}
+
 export async function getInventorySnapshots(params: {
   admin: AdminGraphqlClient;
   shop?: string;
@@ -486,6 +539,9 @@ export async function getInventorySnapshots(params: {
   }
 
   const variants = await fetchVariants(params.admin, normalizedVariantIds);
+  const cutoff = Date.now()-recentWindow;
+  const recent = (v:NonNullable<InventoryVariantNode>) => Boolean(params.shop && v.createdAt && Date.parse(v.createdAt)>=cutoff);
+  const fresh = variants.some(recent) ? await recentCounts(params.admin,params.shop!) : null;
   let soldCountState: SoldCountState = {
     ready: false,
     stale: true,
@@ -493,7 +549,7 @@ export async function getInventorySnapshots(params: {
   };
 
   try {
-    soldCountState = await getCachedSoldCounts({
+    if (variants.some(v=>!recent(v))) soldCountState = await getCachedSoldCounts({
       admin: params.admin,
       shop: params.shop || "",
     });
@@ -506,10 +562,12 @@ export async function getInventorySnapshots(params: {
     });
   }
 
-  const soldCounts = soldCountState.value || new Map<string, number>();
-  const soldCountPending = !soldCountState.ready;
+
 
   return variants.map<InventorySnapshot>((variant) => {
+    const values = recent(variant) ? fresh : soldCountState.value;
+    const soldCounts = values || new Map<string,number>();
+    const soldCountPending = !values;
     const remainingInventory = clampQuantity(variant.inventoryQuantity);
     const legacyLink = LEGACY_LINE_ITEM_LINKS.find((link) =>
       link.variantId === variant.id &&
