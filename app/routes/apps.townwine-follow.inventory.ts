@@ -46,6 +46,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
     return Response.json({
       snapshots: snapshotMap,
+      inventoryVersion: "progressive-1",
       generatedAt: new Date().toISOString(),
     });
   } catch (error) {
