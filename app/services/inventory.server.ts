@@ -82,6 +82,7 @@ type OrdersQueryResponse = {
   orders: {
     nodes: Array<{
       id: string;
+      createdAt: string;
       lineItems: {
         pageInfo?: {hasNextPage:boolean;endCursor:string|null};
         nodes: Array<{
@@ -123,7 +124,7 @@ export type InventorySnapshot = {
 };
 
 const ORDERS_PAGE_SIZE = 50;
-const ORDER_LINE_ITEMS_PAGE_SIZE = 50;
+const ORDER_LINE_ITEMS_PAGE_SIZE = 5;
 const ADMIN_QUERY_MAX_ATTEMPTS = 4;
 const ADMIN_QUERY_RETRY_BASE_MS = 400;
 const SOLD_COUNT_CACHE_TTL_MS = 120_000;
@@ -304,6 +305,7 @@ async function fetchVariants(
 async function fetchSoldCounts(
   admin: AdminGraphqlClient,
   since?: string,
+  onPage?: (through: number, counts: Map<string, number>) => void,
 ) {
   const soldCounts = new Map<string, number>();
   let cursor: string | null = null;
@@ -323,7 +325,8 @@ async function fetchSoldCounts(
           ) {
             nodes {
               id
-              lineItems(first: ${since ? 5 : ORDER_LINE_ITEMS_PAGE_SIZE}) {
+              createdAt
+              lineItems(first: ${ORDER_LINE_ITEMS_PAGE_SIZE}) {
                 pageInfo {hasNextPage endCursor}
                 nodes {
                   currentQuantity
@@ -377,10 +380,45 @@ async function fetchSoldCounts(
     }
 
     hasNextPage = data.orders.pageInfo.hasNextPage;
-    cursor = data.orders.pageInfo.endCursor;
+    const next = data.orders.pageInfo.endCursor;
+    if (hasNextPage && (!next || next === cursor)) throw Error("Invalid order cursor");
+    cursor = next;
+    const last = data.orders.nodes.at(-1);
+    if (hasNextPage && last) onPage?.(Date.parse(last.createdAt), soldCounts);
   }
 
   return soldCounts;
+}
+
+// Orders are newest first. Only publish counts after crossing a variant's
+// creation time, including all lines and all orders tied at that timestamp.
+type Scan = {
+  through: number;
+  counts: Map<string, number> | null;
+  listeners: Set<() => void>;
+};
+const scans = new Map<string, Scan>();
+
+function coveredCounts(scan: Scan | undefined, variant: NonNullable<InventoryVariantNode>) {
+  if (!scan?.counts || !variant.createdAt ||
+      LEGACY_LINE_ITEM_LINKS.some(link => link.variantId === variant.id)) return null;
+  return Date.parse(variant.createdAt) > scan.through ? scan.counts : null;
+}
+
+function waitForCoverage(scan: Scan, variants: NonNullable<InventoryVariantNode>[]) {
+  return new Promise<void>(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      scan.listeners.delete(check);
+      resolve();
+    };
+    const check = () => {
+      if (scan.through === -Infinity || variants.every(v => coveredCounts(scan, v))) finish();
+    };
+    const timer = setTimeout(finish, 1200);
+    scan.listeners.add(check);
+    check();
+  });
 }
 
 async function scheduleSoldCountRefresh(params: {
@@ -399,7 +437,13 @@ async function scheduleSoldCountRefresh(params: {
     return cachedEntry.promise;
   }
 
-  const refreshPromise = fetchSoldCounts(params.admin);
+  const scan: Scan = {through: Infinity, counts: null, listeners: new Set()};
+  scans.set(cacheKey, scan);
+  const refreshPromise = fetchSoldCounts(params.admin, undefined, (through, counts) => {
+    scan.through = through;
+    scan.counts = counts;
+    scan.listeners.forEach(check => check());
+  });
 
   soldCountCache.set(cacheKey, {
     value: cachedEntry?.value ?? null,
@@ -431,6 +475,10 @@ async function scheduleSoldCountRefresh(params: {
 
     soldCountCache.delete(cacheKey);
     throw error;
+  } finally {
+    scans.delete(cacheKey);
+    scan.through = -Infinity;
+    scan.listeners.forEach(check => check());
   }
 }
 
@@ -541,7 +589,9 @@ export async function getInventorySnapshots(params: {
   const variants = await fetchVariants(params.admin, normalizedVariantIds);
   const cutoff = Date.now()-recentWindow;
   const recent = (v:NonNullable<InventoryVariantNode>) => Boolean(params.shop && v.createdAt && Date.parse(v.createdAt)>=cutoff);
-  const fresh = variants.some(recent) ? await recentCounts(params.admin,params.shop!) : null;
+  const older = variants.filter(v => !recent(v));
+  const freshRequest = variants.some(recent) ? recentCounts(params.admin, params.shop!) : null;
+  const shopKey = normalizeShop(params.shop);
   let soldCountState: SoldCountState = {
     ready: false,
     stale: true,
@@ -549,7 +599,7 @@ export async function getInventorySnapshots(params: {
   };
 
   try {
-    if (variants.some(v=>!recent(v))) soldCountState = await getCachedSoldCounts({
+    if (older.length) soldCountState = await getCachedSoldCounts({
       admin: params.admin,
       shop: params.shop || "",
     });
@@ -562,10 +612,15 @@ export async function getInventorySnapshots(params: {
     });
   }
 
-
-
+  const pending = scans.get(shopKey);
+  const [fresh] = await Promise.all([
+    freshRequest,
+    pending && older.length && !soldCountState.value ? waitForCoverage(pending, older) : null,
+  ]);
+  const complete = soldCountCache.get(shopKey)?.value ?? soldCountState.value;
   return variants.map<InventorySnapshot>((variant) => {
-    const values = recent(variant) ? fresh : soldCountState.value;
+    const values = (recent(variant) ? fresh : null) ?? complete ??
+      coveredCounts(scans.get(shopKey), variant);
     const soldCounts = values || new Map<string,number>();
     const soldCountPending = !values;
     const remainingInventory = clampQuantity(variant.inventoryQuantity);
