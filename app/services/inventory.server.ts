@@ -71,6 +71,7 @@ type InventoryVariantNode = {
     tracked: boolean;
   } | null;
   product: {
+    createdAt?: string;
     hideCounts?: {value: string} | null;
     id: string;
     handle: string;
@@ -282,6 +283,7 @@ async function fetchVariants(
                 tracked
               }
               product {
+                createdAt
                 hideCounts: metafield(namespace: "custom", key: "inventory_visibility") { value }
                 id
                 handle
@@ -385,6 +387,7 @@ async function fetchSoldCounts(
     cursor = next;
     const last = data.orders.nodes.at(-1);
     if (hasNextPage && last) onPage?.(Date.parse(last.createdAt), soldCounts);
+    if (hasNextPage && onPage) await sleep(150);
   }
 
   return soldCounts;
@@ -400,9 +403,15 @@ type Scan = {
 const scans = new Map<string, Scan>();
 
 function coveredCounts(scan: Scan | undefined, variant: NonNullable<InventoryVariantNode>) {
-  if (!scan?.counts || !variant.createdAt ||
-      LEGACY_LINE_ITEM_LINKS.some(link => link.variantId === variant.id)) return null;
-  return Date.parse(variant.createdAt) > scan.through ? scan.counts : null;
+  if (!scan?.counts || !variant.createdAt) return null;
+  // A replaced variant can have older disconnected lines on the same product.
+  // Require coverage of the entire product lifetime for that verified link.
+  const historical = LEGACY_LINE_ITEM_LINKS.some(link =>
+    link.variantId === variant.id && link.productId === variant.product?.id);
+  const start = historical
+    ? Math.min(Date.parse(variant.createdAt), Date.parse(variant.product?.createdAt || ""))
+    : Date.parse(variant.createdAt);
+  return start > scan.through ? scan.counts : null;
 }
 
 function waitForCoverage(scan: Scan, variants: NonNullable<InventoryVariantNode>[]) {
