@@ -63,6 +63,7 @@ type SoldCountState = {
 type InventoryVariantNode = {
   id: string;
   createdAt?: string;
+  salesUnit?: {value: string} | null;
   legacyResourceId: string | number;
   inventoryPolicy: string;
   inventoryQuantity: number | null;
@@ -72,6 +73,7 @@ type InventoryVariantNode = {
   } | null;
   product: {
     createdAt?: string;
+    salesUnit?: {value: string} | null;
     hideCounts?: {value: string} | null;
     id: string;
     handle: string;
@@ -113,6 +115,7 @@ export type InventorySnapshot = {
   productId: string;
   productHandle: string;
   productTitle: string;
+  salesUnit: "병" | "세트";
   hideCounts: boolean;
   inventoryTracked: boolean;
   inventoryPolicy: string;
@@ -275,6 +278,7 @@ async function fetchVariants(
             ... on ProductVariant {
               id
               legacyResourceId
+              salesUnit: metafield(namespace: "custom", key: "sales_unit") { value }
               createdAt
               inventoryPolicy
               inventoryQuantity
@@ -284,6 +288,7 @@ async function fetchVariants(
               }
               product {
                 createdAt
+                salesUnit: metafield(namespace: "custom", key: "sales_unit") { value }
                 hideCounts: metafield(namespace: "custom", key: "inventory_visibility") { value }
                 id
                 handle
@@ -667,6 +672,7 @@ export async function getInventorySnapshots(params: {
     const hideCounts = variant.product?.hideCounts?.value === '비공개';
     return {
       hideCounts,
+      salesUnit: (variant.salesUnit?.value || variant.product?.salesUnit?.value) === "세트" ? "세트" : "병",
       variantId: variant.id,
       legacyVariantId: toLegacyVariantId(variant.legacyResourceId),
       productId: variant.product?.id || "",
