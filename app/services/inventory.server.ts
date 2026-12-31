@@ -576,8 +576,17 @@ async function recentCounts(admin: AdminGraphqlClient, shop: string) {
     }).finally(()=>{current.promise=null;});
   }
   if (current.promise) {
-    const done = await Promise.race([current.promise,sleep(1200)]);
-    if (!done) return null;
+    // Allow a typical multi-page query to finish on the first request.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        current.promise,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 2800); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (current.promise) return null;
   }
   return current.value;
 }
@@ -628,8 +637,11 @@ export async function getInventorySnapshots(params: {
   ]);
   const complete = soldCountCache.get(shopKey)?.value ?? soldCountState.value;
   return variants.map<InventorySnapshot>((variant) => {
-    const values = (recent(variant) ? fresh : null) ?? complete ??
-      coveredCounts(scans.get(shopKey), variant);
+    // A full-history snapshot can predate this sale. Returning it as final
+    // during a recent scan suppresses the storefront's automatic retry.
+    const values = recent(variant)
+      ? fresh
+      : complete ?? coveredCounts(scans.get(shopKey), variant);
     const soldCounts = values || new Map<string,number>();
     const soldCountPending = !values;
     const remainingInventory = clampQuantity(variant.inventoryQuantity);
